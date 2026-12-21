@@ -101,6 +101,8 @@ li small{font-size:13px}
 </main>
 <div id="toast" role="status"></div>
 
+<script src="zxing-reader.js"></script>
+<script>window.ZXingWASM||document.write('<script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"><\/script>')</script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script>window.ZXing||document.write('<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"><\/script>')</script>
 <script>
@@ -122,24 +124,147 @@ const setCount = n => {
 const status = (t, p) => { $('status').textContent = t; if (p != null) $('prog').style.width = p + '%' };
 const toast = t => { const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2200) };
 
-// --- decoder ---
+// --- decoder: three engines, best first ---
+// native = the phone's own reader (Android Chrome), wasm = zxing-cpp, js = zxing-js
 const Z = window.ZXing;
-if (!Z) status('Akhriyaha barcode-ka lama soo rarin. Hubi internet-ka, kadib dib u fur bogga.');
+const ENG = { native: null, wasm: null, js: Z || null };
 const tick = () => new Promise(r => setTimeout(r, 0));
+const WASM_URLS = ['zxing_reader.wasm', 'https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/reader/zxing_reader.wasm'];
+const enginesReady = (async () => {
+  if ('BarcodeDetector' in window) {
+    try {
+      const f = await BarcodeDetector.getSupportedFormats();
+      const want = ['pdf417', 'code_128', 'ean_13'].filter(x => f.includes(x));
+      if (want.includes('pdf417')) ENG.native = new BarcodeDetector({ formats: want });
+    } catch (e) {}
+  }
+  if (window.ZXingWASM) {
+    for (const u of WASM_URLS) {
+      try {
+        const r = await fetch(u); if (!r.ok) continue;
+        const wasmBinary = await r.arrayBuffer();
+        await ZXingWASM.prepareZXingModule({ overrides: { wasmBinary }, fireImmediately: true });
+        ENG.wasm = ZXingWASM; break;
+      } catch (e) {}
+    }
+  }
+  const n = ['native', 'wasm', 'js'].filter(k => ENG[k]);
+  if (!n.length) status('Akhriyaha barcode-ka lama soo rarin. Hubi internet-ka, kadib dib u fur bogga.');
+  return n;
+})();
+window.__engines = enginesReady;
 
-// Read one canvas: the 2D code (PDF417) first, then the line barcodes.
-function readCanvas(cv, bin, lines) {
+const WOPTS = { formats: ['PDF417', 'Code128', 'EAN-13'], maxNumberOfSymbols: 64, tryHarder: true, tryRotate: true, tryInvert: false, tryDownscale: true };
+
+async function readWith(kind, cv, opt = {}) {
   const out = [];
-  const src = new Z.HTMLCanvasElementLuminanceSource(cv);
-  const bmp = new Z.BinaryBitmap(bin === 'h' ? new Z.HybridBinarizer(src) : new Z.GlobalHistogramBinarizer(src));
-  const hints = new Map([[Z.DecodeHintType.TRY_HARDER, true]]);
-  try { for (const r of new Z.PDF417Reader().decodeMultiple(bmp, hints)) out.push({ text: r.getText(), format: 'PDF417' }) } catch (e) {}
-  if (lines) {
-    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.EAN_13]);
-    const m = new Z.MultiFormatReader(); m.setHints(hints);
-    try { for (const r of new Z.GenericMultipleBarcodeReader(m).decodeMultiple(bmp, hints)) out.push({ text: r.getText(), format: String(r.getBarcodeFormat()) }) } catch (e) {}
+  if (kind === 'native') {
+    try { for (const r of await ENG.native.detect(cv)) out.push({ text: r.rawValue, format: r.format === 'pdf417' ? 'PDF417' : r.format }) } catch (e) {}
+  } else if (kind === 'wasm') {
+    const img = cv.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cv.width, cv.height);
+    try {
+      for (const r of await ENG.wasm.readBarcodes(img, { ...WOPTS, binarizer: opt.bin || 'LocalAverage', tryDownscale: opt.down !== false, returnErrors: !!opt.cands })) {
+        if (r.isValid) out.push({ text: r.text, format: r.format });
+        else if (opt.cands && r.format === 'PDF417') { const q = r.position, xs = [q.topLeft.x, q.topRight.x, q.bottomLeft.x, q.bottomRight.x], ys = [q.topLeft.y, q.topRight.y, q.bottomLeft.y, q.bottomRight.y]; opt.cands.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]) }
+      }
+    } catch (e) {}
+  } else {
+    const src = new Z.HTMLCanvasElementLuminanceSource(cv);
+    const bmp = new Z.BinaryBitmap(opt.bin === 'g' ? new Z.GlobalHistogramBinarizer(src) : new Z.HybridBinarizer(src));
+    const hints = new Map([[Z.DecodeHintType.TRY_HARDER, true]]);
+    try { for (const r of new Z.PDF417Reader().decodeMultiple(bmp, hints)) out.push({ text: r.getText(), format: 'PDF417' }) } catch (e) {}
+    if (opt.lines) {
+      hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.EAN_13]);
+      const m = new Z.MultiFormatReader(); m.setHints(hints);
+      try { const r = m.decode(bmp); out.push({ text: r.getText(), format: String(r.getBarcodeFormat()) }) } catch (e) {}
+    }
   }
   return out;
+}
+
+function draw(src, x, y, w, h, size, rot, cap = 3) {
+  const s = Math.min(size / Math.max(w, h), cap);
+  const sw = w * s, sh = h * s, r = rot * Math.PI / 180;
+  const cw = Math.abs(sw * Math.cos(r)) + Math.abs(sh * Math.sin(r)), ch = Math.abs(sw * Math.sin(r)) + Math.abs(sh * Math.cos(r));
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(cw)); cv.height = Math.max(1, Math.round(ch));
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  if (rot) { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height); ctx.translate(cv.width / 2, cv.height / 2); ctx.rotate(r); ctx.translate(-sw / 2, -sh / 2) }
+  ctx.drawImage(src, x, y, w, h, 0, 0, sw, sh);
+  return cv;
+}
+
+function tiles(W, H, ks) {
+  const t = [];
+  for (const k of ks) {
+    const tw = Math.min(W, W / k * 1.5), th = Math.min(H, H / k * 1.5);
+    for (let a = 0; a < k; a++) for (let b = 0; b < k; b++)
+      t.push([Math.max(0, Math.min(W - tw, a * W / k - tw * 0.17)), Math.max(0, Math.min(H - th, b * H / k - th * 0.17)), tw, th]);
+  }
+  return t;
+}
+
+// Decode one photo. Stops as soon as 20 valid IMEIs (and the EAN, if it can) are found.
+async function scanImage(im, onStep = () => {}, live = false) {
+  const kinds = await enginesReady;
+  if (!kinds.length) throw new Error('akhriyaha barcode-ka lama soo rarin');
+  const W = im.naturalWidth || im.width, H = im.naturalHeight || im.height;
+  const jobs = [];
+  for (const kind of kinds) {
+    if (live) {
+      // Camera frame: a quick pass per engine; the focus step still adds a close-up of a seen 2D code.
+      if (kind === 'native') jobs.push([kind, 0, 0, W, H, 4000, 0, {}]);
+      else if (kind === 'wasm') { for (const bin of ['LocalAverage', 'GlobalHistogram']) jobs.push([kind, 0, 0, W, H, 2400, 0, { bin }]); for (const a of [-6, 6]) jobs.push([kind, 0, 0, W, H, 2400, a, { bin: 'LocalAverage' }]) }
+      else for (const bin of ['h', 'g']) jobs.push([kind, 0, 0, W, H, 2000, 0, { bin, lines: true }]);
+      continue;
+    }
+    if (kind === 'native') {
+      for (const a of [0, -6, 6, -12, 12]) jobs.push([kind, 0, 0, W, H, 4000, a, {}]);
+      for (const t of tiles(W, H, [2, 3])) jobs.push([kind, ...t, 2400, 0, {}]);
+    } else if (kind === 'wasm') {
+      for (const bin of ['LocalAverage', 'GlobalHistogram']) jobs.push([kind, 0, 0, W, H, 3000, 0, { bin }]);
+      for (const a of [-6, 6, -12, 12, -3, 3, -9, 9]) jobs.push([kind, 0, 0, W, H, 3000, a, { bin: 'LocalAverage' }]);
+      for (const t of tiles(W, H, [2, 3])) for (const bin of ['LocalAverage', 'GlobalHistogram']) jobs.push([kind, ...t, 2000, 0, { bin, down: false }]);
+      for (const t of tiles(W, H, [3, 4])) jobs.push([kind, ...t, 2600, 0, { bin: 'LocalAverage', down: false }]);
+      for (const t of tiles(W, H, [4, 5])) for (const bin of ['GlobalHistogram', 'LocalAverage']) jobs.push([kind, ...t, 2400, 0, { bin, down: false, cap: 4 }]);
+    } else {
+      jobs.push([kind, 0, 0, W, H, 2000, 0, { lines: true }]);
+      for (const a of [180, -6, 6, 174, 186, -12, 12, 168, 192]) for (const bin of ['h', 'g']) jobs.push([kind, 0, 0, W, H, 2400, a, { bin }]);
+      for (const t of tiles(W, H, [3, 2])) for (const rot of [0, 180]) for (const size of [1600, 2400]) for (const bin of ['g', 'h']) jobs.push([kind, ...t, size, rot, { bin }]);
+    }
+  }
+  const all = [];
+  let got = extract(all);
+  const done = () => got.imeis.length >= 20 && got.info.ean;
+  const seen = [];
+  for (let j = 0; j < jobs.length && !done(); j++) {
+    const [kind, x, y, w, h, size, rot, opt] = jobs[j];
+    if (got.imeis.length >= 20 && kind === 'js') break; // js can't add the EAN; good enough
+    onStep(j / jobs.length); await tick();
+    const cv = draw(im, x, y, w, h, size, rot, opt.cap || 3);
+    const o = kind === 'wasm' && !rot && !opt.focus && got.imeis.length < 20 && seen.length < 4 ? { ...opt, cands: [] } : opt;
+    all.push(...await readWith(kind, cv, o));
+    got = extract(all);
+    // A 2D code was seen but not read: retry just that spot, enlarged, next.
+    const s = Math.min(size / Math.max(w, h), opt.cap || 3);
+    for (const [x0, y0, x1, y1] of o.cands || []) {
+      const bx = x + x0 / s, by = y + y0 / s, bw = (x1 - x0) / s, bh = (y1 - y0) / s;
+      if (bw < 20 || seen.some(q => Math.abs(q[0] - bx) < bw * 0.3 && Math.abs(q[1] - by) < bh * 0.3)) continue;
+      seen.push([bx, by]);
+      const mx = bw * 0.15, my = bh * 0.25, fx = Math.max(0, bx - mx), fy = Math.max(0, by - my), fw = Math.min(W - fx, bw + 2 * mx), fh = Math.min(H - fy, bh + 2 * my);
+      const focus = [];
+      for (const k of [3, 2, 4, 2.5, 1.5, 5]) for (const bin of ['LocalAverage', 'GlobalHistogram']) focus.push(['wasm', fx, fy, fw, fh, Math.max(fw, fh) * k, 0, { bin, down: false, cap: k, focus: true }]);
+      jobs.splice(j + 1, 0, ...focus);
+    }
+  }
+  return got;
+}
+window.__scan = async blob => scanImage(await loadImage(blob));
+
+async function scanFile(file, i, n) {
+  const im = await loadImage(file);
+  return scanImage(im, p => status(`Sawirka ${i + 1}/${n}: waa la akhrinayaa…`, ((i + p) / n) * 100));
 }
 
 function loadImage(file) {
@@ -173,38 +298,6 @@ function extract(results) {
 
 const MODELS = { '8806097652571': ['SM-A075F/DS', 'Green', 'SM-A075FZGDMEA'], '8806097652298': ['SM-A075F/DS', 'Black', 'SM-A075FZKDMEA'], '8806097652885': ['SM-A075F/DS', 'Light Violet', 'SM-A075FLVDMEA'] };
 const COLORS = { ZG: 'Green', ZK: 'Black', LV: 'Light Violet', ZB: 'Blue', ZW: 'White', ZS: 'Silver', ZE: 'Blue', ZA: 'Gray' };
-
-async function scanFile(file, i, n) {
-  if (!Z) throw new Error('akhriyaha barcode-ka lama soo rarin');
-  const im = await loadImage(file);
-  const W = im.naturalWidth, H = im.naturalHeight;
-  const step = p => status(`Sawirka ${i + 1}/${n}: waa la akhrinayaa…`, ((i + p) / n) * 100);
-  // Parts of the photo to try, enlarged: whole photo, then overlapping tiles; each upright and upside down.
-  const jobs = [[0, 0, W, H, 2000, 'h', 0, true]];
-  for (const k of [3, 2]) {
-    const tw = Math.min(W, W / k * 1.5), th = Math.min(H, H / k * 1.5);
-    for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) {
-      const x = Math.max(0, Math.min(W - tw, a * W / k - tw * 0.17)), y = Math.max(0, Math.min(H - th, b * H / k - th * 0.17));
-      for (const rot of [0, 180]) for (const size of [1600, 2400]) for (const bin of ['g', 'h']) jobs.push([x, y, tw, th, size, bin, rot, false]);
-    }
-  }
-  const all = [];
-  let got = extract(all);
-  for (let j = 0; j < jobs.length && got.imeis.length < 20; j++) {
-    step(j / jobs.length); await tick();
-    const [x, y, w, h, size, bin, rot, lines] = jobs[j];
-    const s = Math.min(size / Math.max(w, h), 4);
-    const cv = document.createElement('canvas');
-    cv.width = Math.round(w * s); cv.height = Math.round(h * s);
-    const ctx = cv.getContext('2d', { willReadFrequently: true });
-    ctx.imageSmoothingQuality = 'high';
-    if (rot) { ctx.translate(cv.width, cv.height); ctx.rotate(Math.PI) }
-    ctx.drawImage(im, x, y, w, h, 0, 0, cv.width, cv.height);
-    all.push(...readCanvas(cv, bin, lines));
-    got = extract(all);
-  }
-  return got;
-}
 
 function addCarton(got, name) {
   const info = got.info;
@@ -329,7 +422,7 @@ function commitLive(auto) {
   liveSet = new Set(); liveInfo = {}; liveShow();
 }
 async function startLive() {
-  if (!Z) return status('Akhriyaha barcode-ka lama soo rarin.');
+  if (!(await enginesReady).length) return status('Akhriyaha barcode-ka lama soo rarin.');
   if (!navigator.mediaDevices?.getUserMedia) return status('Kamarada lama heli karo browser-kan. Isticmaal badhanka "Sawir qaad".');
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
@@ -362,17 +455,8 @@ async function loop() {
     lc.width = Math.round(w * s); lc.height = Math.round(h * s);
     lc.getContext('2d', { willReadFrequently: true }).drawImage(video, x, y, w, h, 0, 0, lc.width, lc.height);
     flip++;
-    const src = new Z.HTMLCanvasElementLuminanceSource(lc);
-    const bmp = new Z.BinaryBitmap(flip % 2 ? new Z.HybridBinarizer(src) : new Z.GlobalHistogramBinarizer(src));
-    const found = [];
-    try { for (const r of new Z.PDF417Reader().decodeMultiple(bmp, new Map([[Z.DecodeHintType.TRY_HARDER, true]]))) found.push({ text: r.getText(), format: 'PDF417' }) } catch (e) {}
-    if (!found.length) {
-      const m = new Z.MultiFormatReader();
-      m.setHints(new Map([[Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.EAN_13]]]));
-      try { const r = m.decode(bmp); found.push({ text: r.getText(), format: String(r.getBarcodeFormat()) }) } catch (e) {}
-    }
-    if (!found.length) continue;
-    const got = extract(found);
+    const got = await scanImage(lc, undefined, true);
+    if (!got.imeis.length && !got.info.carton) continue;
     const key = [...got.imeis].sort().join();
     if (got.imeis.length >= 20 && key === lastCommit) continue; // same carton still in view
     Object.assign(liveInfo, Object.fromEntries(Object.entries(got.info).filter(([, v]) => v)));
