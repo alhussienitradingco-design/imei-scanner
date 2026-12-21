@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="so">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IMEI scanner</title>
+<meta name="claude:search" content="A phone-friendly barcode scanner that reads all 20 IMEI numbers from a mobile phone carton label in one photo. Take or upload a photo of the label and it lists every 15-digit IMEI, checks each one, flags duplicates and groups them by carton number, product and colour. Results can be copied or saved as a CSV file. Somali-language interface, like a warehouse stock-taking tool.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&family=Geist+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--card:light-dark(#fff,#1d1f22);--ink:light-dark(#111,#eceef0);--mute:light-dark(#5d6168,#9aa0a8);--line:light-dark(#d4d6da,#2e3135);--acc:#ff4f00;--ok:light-dark(#0f7a3d,#3ccf7a);--bad:light-dark(#c8102e,#ff6b7d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Geist,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1000px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:clamp(30px,6vw,44px);line-height:1.05;margin:0 0 6px;font-weight:700}
+h2{font-size:20px;margin:0}
+p{margin:0}
+.lead{color:var(--mute);max-width:60ch}
+.mono{font-family:"Geist Mono",ui-monospace,monospace}
+button,.btn{font:500 16px Geist,system-ui,sans-serif;min-height:44px;padding:10px 18px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+button:focus-visible,.btn:focus-within{outline:3px solid var(--acc);outline-offset:2px}
+.btn input{position:absolute;width:1px;height:1px;opacity:0}
+.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700}
+.scan{margin:22px 0;background:#111;color:#fff;border-radius:18px;padding:22px;display:grid;gap:16px;position:relative;overflow:hidden}
+:root[data-theme=dark] .scan{background:#000}
+.scan .row{display:flex;flex-wrap:wrap;gap:10px}
+.scan .btn:not(.primary){background:#222;border-color:#333;color:#fff}
+.big{font-size:18px;padding:16px 26px;min-height:60px}
+.gauge{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+.gauge b{font:700 clamp(56px,14vw,96px)/1 Geist,sans-serif;color:var(--acc)}
+.gauge span{color:#bbb}
+.ticks{display:grid;grid-template-columns:repeat(20,minmax(0,1fr));gap:3px}
+.ticks i{height:16px;border-radius:2px;background:#333}
+.ticks i.on{background:var(--acc)}
+#status{color:#ccc;min-height:1.5em}
+.vid{position:relative;border-radius:12px;overflow:hidden;background:#000;max-height:70vh}
+.vid video{display:block;width:100%;max-height:70vh;object-fit:contain}
+.aim{position:absolute;inset:8% 4%;border:3px solid var(--acc);border-radius:10px;box-shadow:0 0 0 2000px rgba(0,0,0,.25);pointer-events:none}
+.aim.hit{border-color:#3ccf7a}
+#cambox{display:grid;gap:10px}#cambox[hidden]{display:none}
+.tip{color:#999;font-size:14px;max-width:70ch}
+.bar{height:4px;background:#333;border-radius:2px;overflow:hidden}
+.bar div{height:100%;width:0;background:var(--acc);transition:width .2s}
+.tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:26px 0 12px}
+.tools h2{flex:1 1 200px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.box header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;margin-bottom:10px}
+.box header h3{margin:0;font-size:18px;flex:1 1 auto}
+.meta{color:var(--mute);font-size:14px;display:flex;flex-wrap:wrap;gap:4px 14px}
+.pill{font-weight:700;font-size:14px;padding:3px 10px;border-radius:99px;background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)}
+.pill.warn{background:color-mix(in srgb,var(--acc) 15%,transparent);color:var(--acc)}
+ol{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:4px 16px;counter-reset:n}
+li{counter-increment:n;display:flex;gap:8px;align-items:center;font-size:15px;padding:3px 0;border-bottom:1px solid var(--line)}
+li::before{content:counter(n);color:var(--mute);width:2em;text-align:end;font-size:13px}
+li.bad{color:var(--bad)}li.dup{color:var(--acc)}
+li small{font-size:13px}
+.x{min-height:36px;padding:4px 12px;font-size:14px}
+.empty{color:var(--mute);text-align:center;padding:30px 10px}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 18px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+#toast.show{opacity:1}
+.note{font-size:13px;color:var(--mute);margin-top:30px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>IMEI scanner</h1>
+<p class="lead">Kamarada u jeedi sticker-ka kartoonka, ama sawir ka qaad. App-ku hal mar ayuu ka akhriyaa dhammaan 20-ka IMEI (15 lambar), wuuna hubiyaa.</p>
+
+<section class="scan" aria-live="polite">
+  <div class="row">
+    <button id="live" class="primary big">Kamara toos ah</button>
+    <label class="btn big">Sawir qaad<input id="cam" type="file" accept="image/*" capture="environment"></label>
+    <label class="btn big">Sawirro ka soo dooro<input id="pick" type="file" accept="image/*" multiple></label>
+  </div>
+  <div id="cambox" hidden>
+    <div class="vid"><video id="video" playsinline muted></video><div class="aim"></div></div>
+    <div class="row">
+      <button id="stop" class="big">Jooji kamarada</button>
+      <button id="torch" class="big" hidden>Laydh</button>
+      <button id="commit" class="big" hidden>Kaydi kartoonkan</button>
+    </div>
+  </div>
+  <div class="gauge"><b id="cnt">0</b><span id="cntl">IMEI ayaa la helay sawirkii ugu dambeeyay · waxaa la filayaa 20</span></div>
+  <div class="ticks" id="ticks"></div>
+  <div class="bar"><div id="prog"></div></div>
+  <p id="status">Diyaar.</p>
+  <p class="tip">Talo: kamarada u dhow sticker-ka, si toos ah, iftiin fiican, hana sawirin dhinac. Koodhka weyn ee 2D (bidixda) wuxuu xambaarsan yahay dhammaan 20-ka IMEI, markaa haddii uu sawirku cad yahay hal mar ayaa ku filan. Isticmaal sawirka asalka ah, ha isticmaalin sawir WhatsApp laga soo diray.</p>
+</section>
+
+<div class="tools">
+  <h2 id="sum">Kartoono: 0 · IMEI: 0</h2>
+  <button id="copy">Koobi IMEI-yada</button>
+  <button id="csv">Kaydi CSV</button>
+  <button id="clear">Tirtir dhammaan</button>
+</div>
+<div id="list"></div>
+
+<p class="note">Sawirku wuu ku dhex jiraa browser-kaaga oo keliya, meelna looma diro. Liiska waxaa lagu kaydiyaa taleefankan.</p>
+</main>
+<div id="toast" role="status"></div>
+
+<script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script>window.ZXing||document.write('<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"><\/script>')</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const KEY = 'imei-scanner-v1';
+let cartons = [];
+try { cartons = JSON.parse(localStorage.getItem(KEY) || '[]') } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cartons)) } catch (e) {} };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const luhn = s => { let t = 0; for (let i = 0; i < s.length; i++) { let d = +s[s.length - 1 - i]; if (i % 2) { d *= 2; if (d > 9) d -= 9 } t += d } return t % 10 === 0 };
+
+$('ticks').innerHTML = Array.from({length: 20}, () => '<i></i>').join('');
+const setCount = n => {
+  $('cnt').textContent = n;
+  [...$('ticks').children].forEach((t, i) => t.classList.toggle('on', i < n));
+};
+const status = (t, p) => { $('status').textContent = t; if (p != null) $('prog').style.width = p + '%' };
+const toast = t => { const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2200) };
+
+// --- decoder ---
+const Z = window.ZXing;
+if (!Z) status('Akhriyaha barcode-ka lama soo rarin. Hubi internet-ka, kadib dib u fur bogga.');
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+// Read one canvas: the 2D code (PDF417) first, then the line barcodes.
+function readCanvas(cv, bin, lines) {
+  const out = [];
+  const src = new Z.HTMLCanvasElementLuminanceSource(cv);
+  const bmp = new Z.BinaryBitmap(bin === 'h' ? new Z.HybridBinarizer(src) : new Z.GlobalHistogramBinarizer(src));
+  const hints = new Map([[Z.DecodeHintType.TRY_HARDER, true]]);
+  try { for (const r of new Z.PDF417Reader().decodeMultiple(bmp, hints)) out.push({ text: r.getText(), format: 'PDF417' }) } catch (e) {}
+  if (lines) {
+    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.EAN_13]);
+    const m = new Z.MultiFormatReader(); m.setHints(hints);
+    try { for (const r of new Z.GenericMultipleBarcodeReader(m).decodeMultiple(bmp, hints)) out.push({ text: r.getText(), format: String(r.getBarcodeFormat()) }) } catch (e) {}
+  }
+  return out;
+}
+
+function loadImage(file) {
+  return new Promise((ok, bad) => {
+    const url = URL.createObjectURL(file);
+    const im = new Image();
+    im.onload = () => { URL.revokeObjectURL(url); ok(im) };
+    im.onerror = () => { URL.revokeObjectURL(url); bad(new Error('sawirka lama furi karo')) };
+    im.src = url;
+  });
+}
+
+function extract(results) {
+  const imeis = new Set(), bad = new Set(), info = {};
+  for (const { text, format } of results) {
+    const t = String(text).trim();
+    if (/^\d{15}$/.test(t)) { (luhn(t) ? imeis : bad).add(t); continue }
+    if (/^\d{13}$/.test(t)) { info.ean = t; continue }
+    if (format === 'PDF417' || t.length > 30) {
+      for (const m of t.match(/(?<!\d)\d{15}(?!\d)/g) || []) (luhn(m) ? imeis : bad).add(m);
+      const sm = t.match(/SM-[A-Z0-9]{5,}/g); if (sm) info.item = sm.sort((a, b) => b.length - a.length)[0];
+      const cn = t.match(/(?<![A-Z0-9])L[0-9A-Z]{8}(?![A-Z0-9])/); if (cn && !info.carton) info.carton = cn[0];
+      info.raw = t.slice(0, 2000);
+      continue;
+    }
+    if (/^[A-Z0-9]{6,14}$/.test(t) && /[A-Z]/.test(t) && /\d/.test(t)) info.carton = t;
+  }
+  bad.forEach(b => { if (imeis.has(b)) bad.delete(b) });
+  return { imeis: [...imeis], bad: [...bad], info };
+}
+
+const MODELS = { '8806097652571': ['SM-A075F/DS', 'Green', 'SM-A075FZGDMEA'], '8806097652298': ['SM-A075F/DS', 'Black', 'SM-A075FZKDMEA'], '8806097652885': ['SM-A075F/DS', 'Light Violet', 'SM-A075FLVDMEA'] };
+const COLORS = { ZG: 'Green', ZK: 'Black', LV: 'Light Violet', ZB: 'Blue', ZW: 'White', ZS: 'Silver', ZE: 'Blue', ZA: 'Gray' };
+
+async function scanFile(file, i, n) {
+  if (!Z) throw new Error('akhriyaha barcode-ka lama soo rarin');
+  const im = await loadImage(file);
+  const W = im.naturalWidth, H = im.naturalHeight;
+  const step = p => status(`Sawirka ${i + 1}/${n}: waa la akhrinayaa…`, ((i + p) / n) * 100);
+  // Parts of the photo to try, enlarged: whole photo, then overlapping tiles; each upright and upside down.
+  const jobs = [[0, 0, W, H, 2000, 'h', 0, true]];
+  for (const k of [3, 2]) {
+    const tw = Math.min(W, W / k * 1.5), th = Math.min(H, H / k * 1.5);
+    for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) {
+      const x = Math.max(0, Math.min(W - tw, a * W / k - tw * 0.17)), y = Math.max(0, Math.min(H - th, b * H / k - th * 0.17));
+      for (const rot of [0, 180]) for (const size of [1600, 2400]) for (const bin of ['g', 'h']) jobs.push([x, y, tw, th, size, bin, rot, false]);
+    }
+  }
+  const all = [];
+  let got = extract(all);
+  for (let j = 0; j < jobs.length && got.imeis.length < 20; j++) {
+    step(j / jobs.length); await tick();
+    const [x, y, w, h, size, bin, rot, lines] = jobs[j];
+    const s = Math.min(size / Math.max(w, h), 4);
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(w * s); cv.height = Math.round(h * s);
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingQuality = 'high';
+    if (rot) { ctx.translate(cv.width, cv.height); ctx.rotate(Math.PI) }
+    ctx.drawImage(im, x, y, w, h, 0, 0, cv.width, cv.height);
+    all.push(...readCanvas(cv, bin, lines));
+    got = extract(all);
+  }
+  return got;
+}
+
+function addCarton(got, name) {
+  const info = got.info;
+  const m = MODELS[info.ean];
+  let color = m?.[1], item = info.item || m?.[2], product = m?.[0];
+  if (!color && item) { const c = item.match(/^SM-\w{4}F([A-Z]{2})/); if (c) color = COLORS[c[1]] }
+  // Merge into an existing carton with the same number, or one sharing IMEIs.
+  let c = cartons.find(x => (info.carton && x.carton === info.carton) || x.imeis.some(v => got.imeis.includes(v)));
+  if (!c) { c = { id: Date.now() + Math.random(), carton: '', imeis: [], bad: [], at: new Date().toLocaleString() }; cartons.unshift(c) }
+  c.carton ||= info.carton || ''; c.ean ||= info.ean || ''; c.item ||= item || ''; c.color ||= color || ''; c.product ||= product || '';
+  c.imeis = [...new Set([...c.imeis, ...got.imeis])];
+  c.bad = [...new Set([...(c.bad || []), ...got.bad])].filter(b => !c.imeis.includes(b));
+  c.file = name;
+  return c;
+}
+
+async function handle(files) {
+  files = [...files]; if (!files.length) return;
+  $('prog').style.width = '0';
+  let last = 0;
+  for (let i = 0; i < files.length; i++) {
+    try {
+      const got = await scanFile(files[i], i, files.length);
+      if (!got.imeis.length && !got.bad.length) { status('Wax IMEI ah lagama helin. Sawir dhow oo cad qaad, gaar ahaan koodhka weyn ee 2D.', 100); setCount(0); continue }
+      const c = addCarton(got, files[i].name);
+      last = got.imeis.length; setCount(last);
+      save(); render();
+      const ok = got.imeis.length === 20;
+      status(ok ? `✓ 20 IMEI ayaa la helay${c.carton ? ' · C/no ' + c.carton : ''}` : `${got.imeis.length} IMEI ayaa la helay. Haddii ay ka yar yihiin 20, mar kale sawir qaad, waa lagu daraa.`, ((i + 1) / files.length) * 100);
+    } catch (e) { console.error(e); status('Khalad: ' + e.message, 100) }
+  }
+}
+$('cam').onchange = e => { handle(e.target.files); e.target.value = '' };
+$('pick').onchange = e => { handle(e.target.files); e.target.value = '' };
+
+function dupSet() {
+  const seen = {}, d = new Set();
+  cartons.forEach(c => c.imeis.forEach(v => { if (seen[v]) d.add(v); seen[v] = 1 }));
+  return d;
+}
+
+function render() {
+  const total = cartons.reduce((a, c) => a + c.imeis.length, 0);
+  $('sum').textContent = `Kartoono: ${cartons.length} · IMEI: ${total}`;
+  const dups = dupSet();
+  $('list').innerHTML = cartons.length ? cartons.map(c => `
+    <article class="box">
+      <header>
+        <h3>${c.carton ? 'C/no ' + esc(c.carton) : 'Kartoon'}</h3>
+        <span class="pill ${c.imeis.length === 20 ? '' : 'warn'}">${c.imeis.length}/20</span>
+        <button class="x" data-del="${c.id}">Tirtir</button>
+      </header>
+      <div class="meta">
+        ${c.product ? `<span>${esc(c.product)}</span>` : ''}
+        ${c.color ? `<span>${esc(c.color)}</span>` : ''}
+        ${c.item ? `<span class="mono">${esc(c.item)}</span>` : ''}
+        ${c.ean ? `<span>EAN <span class="mono">${esc(c.ean)}</span></span>` : ''}
+        <span>${esc(c.at)}</span>
+      </div>
+      <ol style="margin-top:12px">${c.imeis.map(v => `<li class="mono ${dups.has(v) ? 'dup' : ''}">${esc(v)}${dups.has(v) ? ' <small>laba jeer</small>' : ''}</li>`).join('')}
+      ${(c.bad || []).map(v => `<li class="mono bad">${esc(v)} <small>khalad</small></li>`).join('')}</ol>
+    </article>`).join('') : '<p class="empty box">Weli wax lama scan-gareyn.</p>';
+}
+$('list').onclick = e => {
+  const id = e.target.dataset?.del; if (!id) return;
+  const c = cartons.find(x => String(x.id) === id);
+  if (e.target.dataset.sure) { cartons = cartons.filter(x => x !== c); save(); render(); return }
+  e.target.dataset.sure = 1; e.target.textContent = 'Hubi: tirtir';
+};
+
+const rows = () => cartons.flatMap(c => c.imeis.map(v => ({ carton: c.carton, product: c.product, color: c.color, item: c.item, ean: c.ean, imei: v })));
+$('copy').onclick = async () => {
+  const t = rows().map(r => r.imei).join('\n');
+  if (!t) return toast('Liisku waa madhan yahay');
+  try { await navigator.clipboard.writeText(t); toast(`${rows().length} IMEI waa la koobiyeeyay`) } catch (e) { toast('Koobiga waa la diiday') }
+};
+let dl = null;
+$('csv').onclick = async () => {
+  const r = rows(); if (!r.length) return toast('Liisku waa madhan yahay');
+  const csv = 'C/no,Product,Color,Item code,EAN,IMEI\n' + r.map(x => [x.carton, x.product, x.color, x.item, x.ean, x.imei].map(v => `"${String(v || '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  try {
+    if (!window.claude) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
+      a.download = `imei-${new Date().toLocaleDateString('en-CA')}.csv`;
+      document.body.append(a); a.click(); a.remove();
+      return toast('CSV waa la kaydiyay');
+    }
+    dl ||= await window.claude?.use?.('downloads');
+    if (!dl) throw { code: 'unavailable' };
+    await dl.save({ filename: `imei-${new Date().toLocaleDateString('en-CA')}.csv`, data: '\ufeff' + csv });
+    toast('CSV waa la kaydiyay');
+  } catch (e) {
+    if (e?.code === 'declined') return;
+    try { await navigator.clipboard.writeText(csv); toast('Kaydin lama heli karo: CSV waa la koobiyeeyay') } catch (_) { toast('Kaydin lama heli karo halkan') }
+  }
+};
+$('clear').onclick = e => {
+  if (!cartons.length) return;
+  if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = 'Hubi: tirtir dhammaan'; setTimeout(() => { delete e.target.dataset.sure; e.target.textContent = 'Tirtir dhammaan' }, 4000); return }
+  cartons = []; save(); render(); setCount(0); delete e.target.dataset.sure; e.target.textContent = 'Tirtir dhammaan';
+};
+
+// --- live camera ---
+let stream = null, running = false, liveSet = new Set(), liveInfo = {}, lastCommit = '';
+const video = $('video');
+function beep() {
+  try { navigator.vibrate?.(120) } catch (e) {}
+  try { const a = beep.a ||= new AudioContext(); const o = a.createOscillator(), g = a.createGain(); o.frequency.value = 1400; g.gain.value = 0.15; o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + 0.12) } catch (e) {}
+}
+function liveShow() {
+  setCount(liveSet.size);
+  $('commit').hidden = !liveSet.size;
+  $('commit').textContent = `Kaydi kartoonkan (${liveSet.size})`;
+}
+function commitLive(auto) {
+  if (!liveSet.size) return;
+  const c = addCarton({ imeis: [...liveSet], bad: [], info: liveInfo }, 'kamara');
+  save(); render(); beep();
+  status(`✓ ${c.imeis.length} IMEI waa la kaydiyay${c.carton ? ' · C/no ' + c.carton : ''}. U jeedi kartoonka xiga.`);
+  lastCommit = [...liveSet].sort().join();
+  liveSet = new Set(); liveInfo = {}; liveShow();
+}
+async function startLive() {
+  if (!Z) return status('Akhriyaha barcode-ka lama soo rarin.');
+  if (!navigator.mediaDevices?.getUserMedia) return status('Kamarada lama heli karo browser-kan. Isticmaal badhanka "Sawir qaad".');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+  } catch (e) {
+    return status(e.name === 'NotAllowedError' ? 'Kamarada waa la diiday. U oggolow kamarada (Allow), ama isticmaal "Sawir qaad".' : 'Kamarada lama furi karo halkan. Isticmaal "Sawir qaad".');
+  }
+  video.srcObject = stream; await video.play();
+  const track = stream.getVideoTracks()[0];
+  try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }) } catch (e) {}
+  $('torch').hidden = !track.getCapabilities?.().torch;
+  $('cambox').hidden = false; $('live').hidden = true;
+  running = true; liveSet = new Set(); liveInfo = {}; liveShow();
+  status('Kamarada u jeedi sticker-ka. Koodhka weyn ee 2D gudaha sanduuqa geli.');
+  loop();
+}
+function stopLive() {
+  running = false;
+  stream?.getTracks().forEach(t => t.stop()); stream = null;
+  $('cambox').hidden = true; $('live').hidden = false;
+}
+const lc = document.createElement('canvas');
+let flip = 0;
+async function loop() {
+  while (running) {
+    await new Promise(r => setTimeout(r, 120));
+    if (!video.videoWidth) continue;
+    const W = video.videoWidth, H = video.videoHeight;
+    const x = W * 0.04, y = H * 0.08, w = W * 0.92, h = H * 0.84;
+    const s = Math.min(1, 2000 / w);
+    lc.width = Math.round(w * s); lc.height = Math.round(h * s);
+    lc.getContext('2d', { willReadFrequently: true }).drawImage(video, x, y, w, h, 0, 0, lc.width, lc.height);
+    flip++;
+    const src = new Z.HTMLCanvasElementLuminanceSource(lc);
+    const bmp = new Z.BinaryBitmap(flip % 2 ? new Z.HybridBinarizer(src) : new Z.GlobalHistogramBinarizer(src));
+    const found = [];
+    try { for (const r of new Z.PDF417Reader().decodeMultiple(bmp, new Map([[Z.DecodeHintType.TRY_HARDER, true]]))) found.push({ text: r.getText(), format: 'PDF417' }) } catch (e) {}
+    if (!found.length) {
+      const m = new Z.MultiFormatReader();
+      m.setHints(new Map([[Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.EAN_13]]]));
+      try { const r = m.decode(bmp); found.push({ text: r.getText(), format: String(r.getBarcodeFormat()) }) } catch (e) {}
+    }
+    if (!found.length) continue;
+    const got = extract(found);
+    const key = [...got.imeis].sort().join();
+    if (got.imeis.length >= 20 && key === lastCommit) continue; // same carton still in view
+    Object.assign(liveInfo, Object.fromEntries(Object.entries(got.info).filter(([, v]) => v)));
+    const before = liveSet.size;
+    got.imeis.forEach(v => liveSet.add(v));
+    if (liveSet.size > before) {
+      document.querySelector('.aim').classList.add('hit'); setTimeout(() => document.querySelector('.aim').classList.remove('hit'), 300);
+      liveShow();
+      if (liveSet.size < 20) { beep(); status(`${liveSet.size}/20 IMEI… sii wad.`) }
+    }
+    if (liveSet.size >= 20) commitLive(true);
+  }
+}
+$('live').onclick = startLive;
+$('stop').onclick = () => { stopLive(); status('Kamarada waa la joojiyay.') };
+$('commit').onclick = () => commitLive(false);
+$('torch').onclick = async () => {
+  const t = stream?.getVideoTracks()[0]; if (!t) return;
+  $('torch').dataset.on = $('torch').dataset.on ? '' : '1';
+  try { await t.applyConstraints({ advanced: [{ torch: !!$('torch').dataset.on }] }) } catch (e) {}
+};
+addEventListener('claude:export', e => e.detail.setRows('#list', rows().map(r => ({ 'C/no': r.carton, Product: r.product, Color: r.color, 'Item code': r.item, EAN: r.ean, IMEI: r.imei }))));
+render();
+}
+</script>
+</body>
+</html>
